@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gemma 4 — Voice Note Chat</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: #0b0f1a; color: #e6e9ef; display: flex; flex-direction: column;
+    min-height: 100vh;
+  }
+  header {
+    padding: 14px 20px; border-bottom: 1px solid #1e2636;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  #pill {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: #1e2636; color: #9aa4b8; transition: all .2s;
+  }
+  #pill.recording { background: #3a1020; color: #ff6b8a; }
+  #pill.thinking  { background: #2a2340; color: #b79cff; }
+  #pill.done      { background: #10361f; color: #56d98b; }
+  #pill.error     { background: #3a1a10; color: #ff9a6b; }
+  #cfg { margin-left: auto; font-size: 11px; color: #5b6479; font-family: ui-monospace, monospace; }
+  main { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 78%; padding: 10px 14px; border-radius: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
+  .assistant { align-self: flex-start; background: #1a2234; border-bottom-left-radius: 4px; }
+  .assistant .meta { display: block; margin-top: 8px; font-size: 11px; color: #6b7488; font-family: ui-monospace, monospace; }
+  /* --- the recorded note, replayable, in its own bubble above the answer --- */
+  .msg.note { display: flex; align-items: center; gap: 10px; min-width: min(220px, 100%); }
+  .note .play {
+    flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%;
+    font-size: 12px; line-height: 1; color: #fff; background: rgba(255, 255, 255, .22);
+  }
+  .note .play:hover { background: rgba(255, 255, 255, .36); }
+  .note .bar {
+    flex: 1; height: 4px; border-radius: 999px; cursor: pointer;
+    background: rgba(255, 255, 255, .28);
+  }
+  .note .bar > div { height: 100%; width: 0%; border-radius: 999px; background: #fff; }
+  .note .time {
+    flex: none; font-size: 12px; opacity: .85; font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, monospace;
+  }
+  .sys { align-self: center; font-size: 12px; color: #6b7488; text-align: center; }
+  .sys.warn { color: #ff9a6b; }
+  footer { padding: 16px 20px; border-top: 1px solid #1e2636; display: flex; flex-direction: column; gap: 12px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button {
+    font-size: 15px; font-weight: 600; padding: 12px 22px; border: none; border-radius: 12px;
+    cursor: pointer; background: #2563eb; color: #fff; transition: background .15s;
+  }
+  button.on { background: #dc2647; }
+  button:disabled { opacity: .5; cursor: default; }
+  #meter { flex: 1; min-width: 120px; height: 8px; background: #1e2636; border-radius: 999px; overflow: hidden; }
+  #meterFill { height: 100%; width: 0%; background: #56d98b; transition: width .05s; }
+  input[type=text] {
+    flex: 1; min-width: 200px; padding: 10px 12px; border-radius: 10px; font-size: 14px;
+    background: #121a2a; border: 1px solid #1e2636; color: #e6e9ef;
+  }
+  .hint { font-size: 12px; color: #6b7488; }
+  /* --- attachment chooser: one chip per kind, so the choice is explicit --- */
+  .attachLabel { font-size: 12px; color: #6b7488; text-transform: uppercase; letter-spacing: .06em; }
+  .slot { display: inline-flex; align-items: center; gap: 4px; }
+  label.chip {
+    font-size: 13px; color: #9aa4b8; padding: 9px 14px; border: 1px dashed #2b3548;
+    border-radius: 10px; cursor: pointer; max-width: 240px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  label.chip:hover { border-color: #2563eb; color: #e6e9ef; }
+  label.chip.set {
+    border-style: solid; border-color: #2563eb; background: #121a2a; color: #e6e9ef;
+  }
+  button.clear {
+    font-size: 13px; font-weight: 400; padding: 6px 8px; border-radius: 8px;
+    background: transparent; color: #6b7488;
+  }
+  button.clear:hover { color: #ff9a6b; background: #1e2636; }
+  button.ghost {
+    font-size: 13px; padding: 10px 16px; background: transparent;
+    border: 1px solid #2b3548; color: #9aa4b8;
+  }
+  button.ghost:enabled:hover { border-color: #2563eb; color: #e6e9ef; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>🎙️ Gemma 4 — Voice Note Chat</h1>
+    <span id="pill">idle</span>
+    <span id="cfg"></span>
+  </header>
+
+  <main id="log">
+    <div class="sys">Press <b>Record</b>, ask a question out loud, press <b>Stop</b>.
+      Gemma answers in the language you spoke — everything runs offline on your CPU.
+      Attach a <b>document</b> or an <b>image</b> to ask about it, out loud or in writing.</div>
+  </main>
+
+  <footer>
+    <div class="row">
+      <button id="btn">Record</button>
+      <div id="meter"><div id="meterFill"></div></div>
+      <button id="send" class="ghost" disabled title="Send the attachment/instruction without recording">Ask without recording</button>
+      <button id="reset" class="ghost" title="Forget the conversation so far">New chat</button>
+    </div>
+    <div class="row">
+      <span class="attachLabel">Attach</span>
+      <span class="slot">
+        <label class="chip" for="pdf" id="pdfLabel">📄 Document (PDF)</label>
+        <button class="clear" id="pdfClear" title="Remove the document" hidden>✕</button>
+      </span>
+      <span class="slot">
+        <label class="chip" for="image" id="imageLabel">🖼️ Image (PNG / JPG)</label>
+        <button class="clear" id="imageClear" title="Remove the image" hidden>✕</button>
+      </span>
+      <input type="file" id="pdf" accept="application/pdf" />
+      <input type="file" id="image" accept="image/*" />
+    </div>
+    <div class="row">
+      <input type="text" id="prompt" placeholder="Optional written instruction (e.g. “summarise page 1”, “what is in this photo?”)" />
+      <span class="hint">CPU generation takes ~30 s to a couple of minutes — images are slower still.</span>
+    </div>
+  </footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const logEl = $("log"), pill = $("pill"), btn = $("btn"), meterFill = $("meterFill");
+const SAMPLE_RATE = 16000;   // what Gemma's audio encoder expects
+
+let stream, audioCtx, analyser, recorder, chunks = [];
+let state = "idle", timer = null;
+let recordStart = 0, recordedSeconds = 0;
+
+function setState(s, label) {
+  state = s;
+  pill.textContent = label || s;
+  pill.className = s;
+}
+
+function fmtTime(s) {
+  s = Math.max(0, Math.round(s || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// The note is replayed from the exact blob that was uploaded, so what you hear
+// back is what the model was given.
+function addVoiceNote(blob, seconds) {
+  const el = document.createElement("div");
+  el.className = "msg user note";
+  el.innerHTML = '<button class="play" aria-label="Play the recording">▶</button>' +
+    '<div class="bar"><div></div></div>' +
+    `<span class="time">${fmtTime(seconds)}</span>`;
+  logEl.appendChild(el);
+  logEl.scrollTop = logEl.scrollHeight;
+
+  const audio = new Audio(URL.createObjectURL(blob));
+  const play = el.querySelector(".play");
+  const bar = el.querySelector(".bar");
+  const fill = bar.firstElementChild;
+  const time = el.querySelector(".time");
+  // Chrome reports Infinity for MediaRecorder blobs, so prefer the length we
+  // measured ourselves and only fall back to the element's own duration.
+  const total = () => (seconds > 0 ? seconds : audio.duration) || 0;
+
+  play.onclick = () => (audio.paused ? audio.play() : audio.pause());
+  audio.onplay = () => { play.textContent = "⏸"; };
+  audio.onpause = () => { play.textContent = "▶"; };
+  audio.ontimeupdate = () => {
+    fill.style.width = Math.min(100, (audio.currentTime / total()) * 100) + "%";
+    time.textContent = fmtTime(total() - audio.currentTime);
+  };
+  audio.onended = () => {
+    fill.style.width = "0%";
+    time.textContent = fmtTime(total());
+  };
+  bar.onclick = (e) => {
+    const r = bar.getBoundingClientRect();
+    audio.currentTime = Math.min(total(), Math.max(0, (e.clientX - r.left) / r.width * total()));
+  };
+}
+
+function addMsg(cls, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  el.textContent = text;
+  el.dir = "auto";                       // right-to-left answers render correctly
+  logEl.appendChild(el);
+  logEl.scrollTop = logEl.scrollHeight;
+  return el;
+}
+
+// ---------- health ----------
+fetch("/health").then(r => r.json()).then(h => {
+  $("cfg").textContent = h.model + (h.ready ? "" : " (loading…)");
+  if (!h.ready) addMsg("sys", "The model is still loading — the first answer will take longer.");
+}).catch(() => { $("cfg").textContent = "server unreachable"; });
+
+// ---------- attachment slots (document | image) ----------
+// Each slot owns one hidden file input: the chip opens the picker, shows the
+// chosen filename, and the ✕ clears it. Both may be set at once — the server
+// accepts a PDF and an image in the same request.
+let busy = false;
+
+function syncSend() {
+  $("send").disabled = busy ||
+    !(pdfSlot.file() || imageSlot.file() || $("prompt").value.trim());
+}
+
+function attachSlot(inputId, labelId, clearId, icon, idleText) {
+  const input = $(inputId), label = $(labelId), clear = $(clearId);
+  const render = () => {
+    const f = input.files[0];
+    label.textContent = `${icon} ${f ? f.name : idleText}`;
+    label.classList.toggle("set", !!f);
+    clear.hidden = !f;
+    syncSend();
+  };
+  input.onchange = render;
+  clear.onclick = () => { input.value = ""; render(); };
+  return { file: () => input.files[0] || null, render };
+}
+
+const pdfSlot = attachSlot("pdf", "pdfLabel", "pdfClear", "📄", "Document (PDF)");
+const imageSlot = attachSlot("image", "imageLabel", "imageClear", "🖼️", "Image (PNG / JPG)");
+// Some browsers keep file inputs populated across a reload — render once so the
+// chips match whatever is actually selected.
+pdfSlot.render();
+imageSlot.render();
+$("prompt").oninput = syncSend;
+
+// ---------- 16 kHz mono WAV encoding (so the server never has to transcode) ----------
+async function blobToWav16k(blob) {
+  const raw = await blob.arrayBuffer();
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await ctx.decodeAudioData(raw);
+  ctx.close();
+
+  const frames = Math.ceil(decoded.duration * SAMPLE_RATE);
+  const offline = new OfflineAudioContext(1, frames, SAMPLE_RATE);
+  const src = offline.createBufferSource();
+  src.buffer = decoded;
+  src.connect(offline.destination);
+  src.start();
+  const rendered = await offline.startRendering();
+  const samples = rendered.getChannelData(0);
+  // The sample count is the one duration we can trust for the bubble.
+  return { blob: encodeWav(samples), seconds: samples.length / SAMPLE_RATE };
+}
+
+function encodeWav(samples) {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  str(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);          // PCM header size
+  view.setUint16(20, 1, true);           // format = PCM
+  view.setUint16(22, 1, true);           // mono
+  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);          // 16-bit samples
+  str(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+// ---------- recording ----------
+function pickMime() {
+  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]) {
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return "";
+}
+
+async function startRecording() {
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  await audioCtx.resume();
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  audioCtx.createMediaStreamSource(stream).connect(analyser);
+
+  const mime = pickMime();
+  chunks = [];
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    recordedSeconds = (Date.now() - recordStart) / 1000;
+    const blob = new Blob(chunks, { type: recorder.mimeType });
+    releaseMic();
+    if (blob.size) ask(blob);
+    else setState("error", "nothing recorded");
+  };
+  recorder.start();
+  recordStart = Date.now();
+  setState("recording");
+  meterLoop();
+}
+
+function releaseMic() {
+  stream && stream.getTracks().forEach((t) => t.stop());
+  audioCtx && audioCtx.close();
+  meterFill.style.width = "0%";
+}
+
+const meterData = new Uint8Array(1024);
+function meterLoop() {
+  if (state !== "recording") return;
+  requestAnimationFrame(meterLoop);
+  analyser.getByteTimeDomainData(meterData);
+  let sum = 0;
+  for (let i = 0; i < meterData.length; i++) { const x = (meterData[i] - 128) / 128; sum += x * x; }
+  meterFill.style.width = Math.min(100, Math.sqrt(sum / meterData.length) * 400) + "%";
+}
+
+// ---------- ask ----------
+async function ask(blob) {
+  setState("thinking", "thinking… 0s");
+  busy = true;
+  btn.disabled = true;
+  syncSend();
+
+  const started = Date.now();
+  timer = setInterval(() => {
+    setState("thinking", `thinking… ${Math.round((Date.now() - started) / 1000)}s`);
+  }, 1000);
+
+  const form = new FormData();
+  if (blob) {                              // absent when asking without recording
+    let upload = blob, name = "note.webm", seconds = recordedSeconds;
+    try {
+      const wav = await blobToWav16k(blob);
+      upload = wav.blob; name = "note.wav"; seconds = wav.seconds;
+    } catch (e) {
+      // Browser could not decode its own recording — let the server's PyAV try,
+      // and fall back to the wall-clock length of the recording for the bubble.
+    }
+    form.append("audio", upload, name);
+    addVoiceNote(upload, seconds);
+  }
+  const pdfFile = pdfSlot.file();
+  if (pdfFile) form.append("pdf", pdfFile, pdfFile.name);
+  const imageFile = imageSlot.file();
+  if (imageFile) {
+    form.append("image", imageFile, imageFile.name);
+    addMsg("sys", "🖼️ " + imageFile.name);
+  }
+  const prompt = $("prompt").value.trim();
+  if (prompt) {
+    form.append("prompt", prompt);
+    addMsg("user", prompt);
+  }
+
+  try {
+    const res = await fetch("/ask", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+
+    if (data.pdf) addMsg("sys", "📄 " + data.pdf);
+    const el = addMsg("assistant", data.answer || "(empty answer)");
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = `${data.language} · ${data.tokens} tokens · ${data.seconds}s · ${data.tokens_per_second} tok/s` +
+      (data.truncated ? " · ⚠ cut off at the token limit" : "");
+    el.appendChild(meta);
+    setState("done", "done");
+  } catch (e) {
+    addMsg("sys warn", "⚠️ " + e.message);
+    setState("error", "error");
+  } finally {
+    clearInterval(timer);
+    busy = false;
+    btn.disabled = false;
+    syncSend();
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+// ---------- new chat ----------
+// The history lives on the server, so clearing the log alone would leave the
+// model still remembering what is no longer on screen.
+$("reset").onclick = async () => {
+  try {
+    await fetch("/reset", { method: "POST" });
+    logEl.innerHTML = "";
+    addMsg("sys", "New conversation — the model has forgotten the previous turns.");
+    setState("idle");
+  } catch (e) {
+    addMsg("sys warn", "⚠️ could not reset: " + e.message);
+  }
+};
+
+// ---------- buttons ----------
+// Text/attachment-only path: /ask is happy without audio, so a typed question
+// about an image or a PDF does not need the microphone at all.
+$("send").onclick = () => ask(null);
+
+btn.onclick = async () => {
+  if (state === "recording") {
+    recorder.stop();                       // -> onstop -> ask()
+    btn.textContent = "Record";
+    btn.classList.remove("on");
+    return;
+  }
+  try {
+    await startRecording();
+    btn.textContent = "Stop & ask";
+    btn.classList.add("on");
+  } catch (e) {
+    addMsg("sys warn", "⚠️ mic/permission error: " + e.message);
+    setState("error", "error");
+  }
+};
+</script>
+</body>
+</html>
